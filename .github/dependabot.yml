@@ -73,3 +73,13 @@ updates:
       # Do not "simplify" this back to update-types.
       - dependency-name: pytest
         versions: [">=9"]
+
+      # PyYAML 6.0.4 raised requires_python to >=3.10 — same 3.9 floor as the
+      # pytest entry above, same reasoning. Dependabot bundled it into #271
+      # (PyYAML>=6.0.3 -> >=6.0.4) and smoke (3.9) went red: "Ignored the
+      # following versions that require a different python version: 6.0.4".
+      # The floor in requirements.txt stays >=6.0.3, so a 3.10+ machine still
+      # resolves 6.0.4+ on its own; only the 3.9 Mac is held at 6.0.3.
+      # Remove together with the pytest entry when 3.9 support is dropped.
+      - dependency-name: pyyaml
+        versions: [">=6.0.4"]

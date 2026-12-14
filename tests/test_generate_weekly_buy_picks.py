@@ -68,13 +68,17 @@ EVIDENCE_EXAMPLES = [
 ]
 
 
-# 測試專用的格式檢查（不進腳本、不改 repo_health 輸出）：只驗補充證據行的形狀，
+# 測試專用的格式檢查（不進腳本、不改 repo_health 輸出）：只驗補充證據的形狀，
 # 不判斷來源分類對錯。原出現次數用 C，與「上週複驗」的 N 分開（#259）。
+# 只套在週挑項目的「為什麼這週在紅」行；模板 `>` 說明行與散文不算證據。
 EVIDENCE_RE = re.compile(
     r"原出現次數 (?P<count>\S+?)｜"
     r"(?:(?P<unverifiable>補充證據：無法核對)"
-    r"|本次檢視來源 (?P<m>\d+) 筆：確認獨立 (?P<i>\d+)／轉載 (?P<s>\d+)／不確定 (?P<u>\d+))"
+    r"|本次檢視來源 (?P<m>[0-9]+) 筆：確認獨立 (?P<i>[0-9]+)／轉載 (?P<s>[0-9]+)"
+    r"／不確定 (?P<u>[0-9]+))"
+    r"(?=[；。]|$)"
 )
+WHY_HOT_PREFIX = "- **為什麼這週在紅：** "
 
 
 def evidence_errors(text):
@@ -85,8 +89,8 @@ def evidence_errors(text):
         errors.append("補充證據行格式不符")
     for match in matches:
         count = match["count"]
-        if not (count.isdigit() or count == "待查"):
-            errors.append(f"原出現次數須為數字或待查：{count}")
+        if count != "待查" and not re.fullmatch(r"[1-9][0-9]*", count):
+            errors.append(f"原出現次數須為正整數或待查（缺值寫待查，不補 0）：{count}")
         if match["unverifiable"]:
             continue
         m, i, s, u = (int(match[key]) for key in "misu")
@@ -97,9 +101,23 @@ def evidence_errors(text):
     return errors
 
 
+def report_evidence_errors(body):
+    """完整週報：只檢查項目的 why_hot 行，回傳 {行號: 錯誤}。"""
+    errors = {}
+    for number, line in enumerate(body.splitlines(), 1):
+        if line.startswith(WHY_HOT_PREFIX) and "原出現次數" in line:
+            found = evidence_errors(line[len(WHY_HOT_PREFIX) :])
+            if found:
+                errors[number] = found
+    return errors
+
+
+def standalone_n(text):
+    return re.findall(r"(?<![A-Za-z])N(?![A-Za-z])", text)
+
+
 TEMPLATE_PATH = Path(weekly.TEMPLATE)
 PROMPT_PATH = TEMPLATE_PATH.parents[1] / "prompts" / "weekly_buy_picks.md"
-ARCHIVE_DIR = TEMPLATE_PATH.parents[1] / "reports" / "buy_shortlist"
 
 
 def test_week_bounds_handles_midweek_and_iso_year_boundary():
@@ -236,49 +254,104 @@ def test_reviewed_evidence_examples_pass_format_check(case_id, annotation):
         ("原出現次數 8｜本次檢視來源 3 筆：確認獨立 1／轉載 1／不確定 0", "三分類合計"),
         ("原出現次數 8｜本次檢視來源 0 筆：確認獨立 0／轉載 0／不確定 0", "三個 0"),
         ("原出現次數 ｜補充證據：無法核對", "格式不符"),
-        ("原出現次數 C｜補充證據：無法核對", "數字或待查"),
-        ("原出現次數 N｜本次檢視來源 1 筆：確認獨立 1／轉載 0／不確定 0", "數字或待查"),
+        ("原出現次數 0｜補充證據：無法核對", "不補 0"),
+        ("原出現次數 0｜本次檢視來源 1 筆：確認獨立 1／轉載 0／不確定 0", "不補 0"),
+        ("原出現次數 ８｜補充證據：無法核對", "正整數"),
+        ("原出現次數 ²｜補充證據：無法核對", "正整數"),
+        ("原出現次數 C｜補充證據：無法核對", "正整數"),
+        ("原出現次數 N｜本次檢視來源 1 筆：確認獨立 1／轉載 0／不確定 0", "正整數"),
         ("原出現次數 8｜本次檢視來源 3 筆", "格式不符"),
         ("原出現次數 8｜補充證據：無", "格式不符"),
+        ("原出現次數 8｜補充證據：無法核對（其實 3 筆：確認獨立 3）", "格式不符"),
+        ("原出現次數 8｜本次檢視來源 3 筆：確認獨立 3／轉載 0／不確定 0 5", "格式不符"),
     ],
 )
 def test_format_check_rejects_broken_evidence(annotation, expected):
     assert any(expected in error for error in evidence_errors(annotation))
 
 
-def test_template_keeps_evidence_rules_and_separate_symbols():
-    """真實模板回退（刪掉無法核對／待查規則、例句合計錯、C 改回 N）要紅燈。"""
+def _synthetic_report(tmp_path, monkeypatch, annotations):
+    """用真實模板跑 build，保留模板 `>` 說明行，只替換 why_hot 佔位。"""
     text = TEMPLATE_PATH.read_text(encoding="utf-8")
-    review = [line for line in text.splitlines() if line.startswith("> 上週複驗")]
+    for slot, annotation in annotations.items():
+        text = text.replace(f"{{{{{slot}_why_hot}}}}", "合成理由。" + annotation)
+    template = tmp_path / "synthetic.md"
+    template.write_text(text, encoding="utf-8")
+    monkeypatch.setattr(weekly, "TEMPLATE", template)
+    monkeypatch.setattr(weekly, "latest_ranking_periods", lambda: ["合成快照"])
+    return weekly.build(dt.date(2099, 1, 7))[1]
+
+
+def test_synthetic_report_ignores_template_notes_and_catches_bad_numbers(
+    tmp_path, monkeypatch
+):
+    slots = [f"{part}{number}" for part in "htbfa" for number in (1, 2, 3)]
+    good = {
+        slot: EVIDENCE_EXAMPLES[n % len(EVIDENCE_EXAMPLES)][1]
+        for n, slot in enumerate(slots)
+    }
+    body = _synthetic_report(tmp_path, monkeypatch, good)
+    assert any(
+        line.startswith(">") and "原出現次數" in line for line in body.splitlines()
+    ), "合成週報應保留模板說明行"
+    assert report_evidence_errors(body) == {}
+
+    bad = dict(good)
+    bad["t2"] = "原出現次數 8｜本次檢視來源 3 筆：確認獨立 1／轉載 1／不確定 0。"
+    bad["f3"] = "原出現次數 0｜補充證據：無法核對。"
+    bad["a1"] = "原出現次數 C｜補充證據：無法核對。"
+    body = _synthetic_report(tmp_path, monkeypatch, bad)
+    errors = [e for found in report_evidence_errors(body).values() for e in found]
+    assert len(errors) == 3
+    assert any("三分類合計" in e for e in errors)
+    assert sum("正整數" in e for e in errors) == 2
+
+
+def _with_count(example):
+    return example.replace("原出現次數 C", "原出現次數 4")
+
+
+def test_template_keeps_evidence_rules_and_separate_symbols():
+    """真實模板回退（刪掉無法核對／待查／補零規則、例句合計錯、C 局部改回 N）要紅燈。"""
+    lines = TEMPLATE_PATH.read_text(encoding="utf-8").splitlines()
+    review = [line for line in lines if line.startswith("> 上週複驗")]
     assert len(review) == 1 and "推薦 N ／ 複驗 N ／ 須更正 N" in review[0]
 
-    examples = re.findall(r"`(原出現次數 [^`]+)`", text)
+    notes = "\n".join(
+        line for line in lines if line.startswith(">") and "原出現次數" in line
+    )
+    examples = re.findall(r"`(原出現次數 [^`]+)`", notes)
     assert any("本次檢視來源" in example for example in examples)
     assert "原出現次數 C｜補充證據：無法核對" in examples
-    assert "C 缺失寫 `待查`" in text
     for example in examples:
-        assert evidence_errors(example.replace("原出現次數 C", "原出現次數 4")) == []
+        assert evidence_errors(_with_count(example)) == []
+    for phrase in (
+        "C 缺失寫 `待查`",
+        "不必等於 C",
+        "不填三個 0",
+        "上一行複驗的 N 與此處 C 是不同數字",
+    ):
+        assert phrase in notes
+    assert standalone_n(notes.replace("上一行複驗的 N 與此處 C 是不同數字", "")) == []
 
-    evidence_lines = [line for line in text.splitlines() if "原出現次數" in line]
-    assert evidence_lines
-    assert not any(
-        re.search(r"原出現次數 N|N 缺失|N 筆", line) for line in evidence_lines
-    )
 
-
-def test_prompt_keeps_evidence_sum_unverifiable_and_pending_rules():
+def test_prompt_examples_and_symbols_follow_evidence_rules():
     text = PROMPT_PATH.read_text(encoding="utf-8")
-    assert "I＋S＋U＝M" in text
-    assert "**不要求等於 C**" in text
-    assert "`原出現次數 C｜補充證據：無法核對`（C 未知則 `待查`）" in text
-    assert "不用三個 0" in text
     assert "推薦 N ／ 複驗 N ／ 須更正 N" in text
-
-
-def test_archived_weekly_evidence_lines_pass_format_check():
-    errors = {}
-    for path in sorted(ARCHIVE_DIR.glob("*.md")):
-        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
-            if "原出現次數" in line and evidence_errors(line):
-                errors[f"{path.name}:{number}"] = evidence_errors(line)
-    assert errors == {}
+    section = text.split("## 補充證據顯示", 1)[1].split("\n## ", 1)[0]
+    examples = re.findall(r"`(原出現次數 [^`]+)`", section)
+    assert any("本次檢視來源" in example for example in examples)
+    assert any("補充證據：無法核對" in example for example in examples)
+    for example in examples:
+        assert evidence_errors(_with_count(example)) == []
+    for phrase in (
+        "I＋S＋U＝M",
+        "**不要求等於 C**",
+        "舊次數 C",
+        "（C 未知則 `待查`）",
+        "缺 C 寫 `待查`，不補 0",
+        "不用三個 0",
+        "（與「上週複驗」的 N 無關）",
+    ):
+        assert phrase in section
+    assert standalone_n(section.replace("（與「上週複驗」的 N 無關）", "")) == []

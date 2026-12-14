@@ -1,5 +1,6 @@
 import datetime as dt
 import re
+from pathlib import Path
 
 import pytest
 
@@ -65,6 +66,40 @@ EVIDENCE_EXAMPLES = [
     ("legacy-aggregate-only", "原出現次數 8｜補充證據：無法核對；未提供逐筆證據。"),
     ("missing-original-count", "原出現次數 待查｜補充證據：無法核對。"),
 ]
+
+
+# 測試專用的格式檢查（不進腳本、不改 repo_health 輸出）：只驗補充證據行的形狀，
+# 不判斷來源分類對錯。原出現次數用 C，與「上週複驗」的 N 分開（#259）。
+EVIDENCE_RE = re.compile(
+    r"原出現次數 (?P<count>\S+?)｜"
+    r"(?:(?P<unverifiable>補充證據：無法核對)"
+    r"|本次檢視來源 (?P<m>\d+) 筆：確認獨立 (?P<i>\d+)／轉載 (?P<s>\d+)／不確定 (?P<u>\d+))"
+)
+
+
+def evidence_errors(text):
+    errors = []
+    starts = [m.start() for m in re.finditer("原出現次數", text)]
+    matches = list(EVIDENCE_RE.finditer(text))
+    if len(matches) != len(starts):
+        errors.append("補充證據行格式不符")
+    for match in matches:
+        count = match["count"]
+        if not (count.isdigit() or count == "待查"):
+            errors.append(f"原出現次數須為數字或待查：{count}")
+        if match["unverifiable"]:
+            continue
+        m, i, s, u = (int(match[key]) for key in "misu")
+        if i + s + u != m:
+            errors.append(f"三分類合計 {i + s + u} ≠ 本次檢視 {m}")
+        if m == 0:
+            errors.append("零筆要寫補充證據：無法核對，不填三個 0")
+    return errors
+
+
+TEMPLATE_PATH = Path(weekly.TEMPLATE)
+PROMPT_PATH = TEMPLATE_PATH.parents[1] / "prompts" / "weekly_buy_picks.md"
+ARCHIVE_DIR = TEMPLATE_PATH.parents[1] / "reports" / "buy_shortlist"
 
 
 def test_week_bounds_handles_midweek_and_iso_year_boundary():
@@ -186,3 +221,64 @@ def test_main_writes_draft_and_refuses_existing_snapshot(tmp_path, monkeypatch, 
     else:
         raise AssertionError("existing archived snapshot must stop the command")
     assert "不覆寫" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize(
+    "case_id,annotation", EVIDENCE_EXAMPLES, ids=[case[0] for case in EVIDENCE_EXAMPLES]
+)
+def test_reviewed_evidence_examples_pass_format_check(case_id, annotation):
+    assert evidence_errors(annotation) == []
+
+
+@pytest.mark.parametrize(
+    "annotation,expected",
+    [
+        ("原出現次數 8｜本次檢視來源 3 筆：確認獨立 1／轉載 1／不確定 0", "三分類合計"),
+        ("原出現次數 8｜本次檢視來源 0 筆：確認獨立 0／轉載 0／不確定 0", "三個 0"),
+        ("原出現次數 ｜補充證據：無法核對", "格式不符"),
+        ("原出現次數 C｜補充證據：無法核對", "數字或待查"),
+        ("原出現次數 N｜本次檢視來源 1 筆：確認獨立 1／轉載 0／不確定 0", "數字或待查"),
+        ("原出現次數 8｜本次檢視來源 3 筆", "格式不符"),
+        ("原出現次數 8｜補充證據：無", "格式不符"),
+    ],
+)
+def test_format_check_rejects_broken_evidence(annotation, expected):
+    assert any(expected in error for error in evidence_errors(annotation))
+
+
+def test_template_keeps_evidence_rules_and_separate_symbols():
+    """真實模板回退（刪掉無法核對／待查規則、例句合計錯、C 改回 N）要紅燈。"""
+    text = TEMPLATE_PATH.read_text(encoding="utf-8")
+    review = [line for line in text.splitlines() if line.startswith("> 上週複驗")]
+    assert len(review) == 1 and "推薦 N ／ 複驗 N ／ 須更正 N" in review[0]
+
+    examples = re.findall(r"`(原出現次數 [^`]+)`", text)
+    assert any("本次檢視來源" in example for example in examples)
+    assert "原出現次數 C｜補充證據：無法核對" in examples
+    assert "C 缺失寫 `待查`" in text
+    for example in examples:
+        assert evidence_errors(example.replace("原出現次數 C", "原出現次數 4")) == []
+
+    evidence_lines = [line for line in text.splitlines() if "原出現次數" in line]
+    assert evidence_lines
+    assert not any(
+        re.search(r"原出現次數 N|N 缺失|N 筆", line) for line in evidence_lines
+    )
+
+
+def test_prompt_keeps_evidence_sum_unverifiable_and_pending_rules():
+    text = PROMPT_PATH.read_text(encoding="utf-8")
+    assert "I＋S＋U＝M" in text
+    assert "**不要求等於 C**" in text
+    assert "`原出現次數 C｜補充證據：無法核對`（C 未知則 `待查`）" in text
+    assert "不用三個 0" in text
+    assert "推薦 N ／ 複驗 N ／ 須更正 N" in text
+
+
+def test_archived_weekly_evidence_lines_pass_format_check():
+    errors = {}
+    for path in sorted(ARCHIVE_DIR.glob("*.md")):
+        for number, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            if "原出現次數" in line and evidence_errors(line):
+                errors[f"{path.name}:{number}"] = evidence_errors(line)
+    assert errors == {}

@@ -162,8 +162,16 @@ def test_street_snap_entries_without_news_are_skipped():
     def jp(title, slug):
         return _signal(source_id="fashionsnap", region="jp", title=title, url=f"https://example.com/{slug}")
 
-    text = flash.extract([jp("ストリートスタイル: Job: 会社員", "a"), jp("ストリートスタイルの新作が登場", "b")], "2026-08-18")
-    assert "Job: 会社員" not in text
+    text = flash.extract(
+        [
+            jp("ストリートスタイル: Job: 会社員", "a"),
+            jp("ストリートスタイル：Job：美容師", "c"),
+            jp("ストリートスタイルの新作が登場", "b"),
+        ],
+        "2026-08-18",
+    )
+    assert "会社員" not in text
+    assert "美容師" not in text
     assert "ストリートスタイルの新作が登場" in text
 
 

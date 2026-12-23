@@ -140,6 +140,46 @@ def test_clip_and_region_cap_hold_at_their_exact_boundaries():
     assert f"Item {flash.MAX_PER_REGION}" not in text
 
 
+def test_one_busy_source_does_not_crowd_out_the_others():
+    """量大的來源排在前面時，其他來源仍要輪得到；沒列出的要講明是哪一家、幾則。"""
+    def rows(source, count):
+        return [_signal(source_id=source, title=f"{source} item {i}", url=f"https://example.com/{source}-{i}")
+                for i in range(count)]
+
+    text = flash.extract(rows("hypebeast", 20) + rows("fratello-watches", 7) + rows("monochrome-watches", 2), "2026-08-18")
+
+    shown = [line.split("[")[1].split("]")[0] for line in text.splitlines() if line.startswith("- **[")]
+    assert shown == [
+        "hypebeast item 0", "fratello-watches item 0", "monochrome-watches item 0",
+        "hypebeast item 1", "fratello-watches item 1", "monochrome-watches item 1",
+        "hypebeast item 2", "fratello-watches item 2", "hypebeast item 3", "fratello-watches item 3",
+        "hypebeast item 4", "fratello-watches item 4",
+    ]
+    assert "另有 17 則沒列：hypebeast 15、fratello-watches 2。" in text
+
+
+def test_street_snap_entries_without_news_are_skipped():
+    def jp(title, slug):
+        return _signal(source_id="fashionsnap", region="jp", title=title, url=f"https://example.com/{slug}")
+
+    text = flash.extract(
+        [
+            jp("ストリートスタイル: Job: 会社員", "a"),
+            jp("ストリートスタイル：Job：美容師", "c"),
+            jp("ストリートスタイルの新作が登場", "b"),
+        ],
+        "2026-08-18",
+    )
+    assert "会社員" not in text
+    assert "美容師" not in text
+    assert "ストリートスタイルの新作が登場" in text
+
+
+def test_nothing_is_reported_as_left_out_when_everything_fits():
+    signals = [_signal(title=f"Item {i}", url=f"https://example.com/{i}") for i in range(flash.MAX_PER_REGION)]
+    assert "沒列" not in flash.extract(signals, "2026-08-18")
+
+
 def test_recent_window_never_returns_empty_even_for_zero_days():
     """`--days 0` 是合法 CLI 輸入（argparse `type=int` 不擋負數與 0）。
 

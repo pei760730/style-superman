@@ -52,11 +52,11 @@ python scripts/fetch_article.py <url> --json               # 結構化（status/
 - 為什麼有這支：`body_fetchable: false` 有六個源是 2026-06-14 用 WebFetch 視角量錯的（本機複驗全 200、價格與 picks 都在）。要再封一個源的正文，得本機實測 + 填 `body_fetch_note`，`validate_repo` 會擋。
 
 ### `generate_flash.py`
-⚡ **速報層**（D19）：對白名單硬資訊源做**純機械抽取**（零 LLM），寫到 `reports/flash/YYYY-MM-DD.md`。回答「今天有什麼上了 / 漲了 / 併了」，帶 RSS summary 內現成的 SKU / 價格 / 發售日。只收「標題即資訊」的發售 / 新品 / 併購 / 漲價硬源（`hypebeast` 系 / `sneakernews` / `wwd` / `fashionsnap` / `senken` / 錶源），**排除**需要逐篇判讀的 roundup / editorial / clickbait（那些留對話深度版）。因為只機械抽取、不讓 LLM 假裝判讀，不會退化成 D16 砍掉的「空殼 roundup」。
+⚡ **速報層**（D19）：對白名單硬資訊源做**純機械抽取**（零 LLM），印到 stdout 或 `--out` 指定的檔（D35 起對話即讀、不進 `reports/flash/`，validate 會擋）。回答「今天有什麼上了 / 漲了 / 併了」，帶 RSS summary 內現成的 SKU / 價格 / 發售日。只收「標題即資訊」的發售 / 新品 / 併購 / 漲價硬源（`hypebeast` 系 / `sneakernews` / `wwd` / `fashionsnap` / `senken` / 錶源），**排除**需要逐篇判讀的 roundup / editorial / clickbait（那些留對話深度版），也排除標題只有職業、沒有內容的街拍（`ストリートスタイル：…`）。每區最多列 12 則，**各來源輪流取**，免得排前面的來源佔滿整區；收到但沒列出的則數會按來源寫在該區標題下方（每來源本來就最多收 25 則，更早的不算在內）。因為只機械抽取、不讓 LLM 假裝判讀，不會退化成 D16 砍掉的「空殼 roundup」。
 
 ```bash
 python scripts/generate_flash.py                                  # 收 RSS → stdout
-python scripts/generate_flash.py --date 2026-06-16 --out reports/flash/2026-06-16.md
+python scripts/generate_flash.py --date 2026-06-16 --out scratch/flash.md
 python scripts/generate_flash.py --signals-in /tmp/raw.yml --out /tmp/flash.md   # 讀現成 signals（離線）
 ```
 

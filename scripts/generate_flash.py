@@ -21,6 +21,7 @@ generate_flash.py
 from __future__ import annotations
 
 import argparse
+import collections
 import datetime as dt
 import re
 import sys
@@ -53,11 +54,12 @@ ROUNDUP_RE = re.compile(
     r"추천|선정|\d+\s*選|ベスト|特集|名品|リスト|厳選|セレク|まとめ)",
     re.IGNORECASE,
 )
-# 排除非時尚雜訊（hypebeast 常混入體育 / 科技 / 汽車 / 電影 / 訃聞 / 金融）。
+# 排除非時尚雜訊（hypebeast 常混入體育 / 科技 / 汽車 / 電影 / 訃聞 / 金融），
+# 以及 fashionsnap 街拍條目（標題只有「ストリートスタイル: Job: 職業」，沒有發售 / 新品資訊）。
 NOISE_RE = re.compile(
     r"(\bnba\b|\bbmw\b|\bdji\b|spacex|\bipo\b|patent|sues|box office|"
     r"\bfilm\b|movie|映画|興収|逝去|passed away|타계|le mans|auction|"
-    r"trillionaire|트릴리어네어|결승전|파이널|球迷)",
+    r"trillionaire|트릴리어네어|결승전|파이널|球迷|^ストリートスタイル[:：])",
     re.IGNORECASE,
 )
 
@@ -86,6 +88,21 @@ def _recent_window(date_str: str, days: int = 2) -> set[str]:
     except ValueError:
         return {date_str}
     return {(end - dt.timedelta(days=i)).isoformat() for i in range(max(days, 1))}
+
+
+def _take_turns(rows: list[dict], limit: int) -> list[dict]:
+    """各來源輪流取一則，直到取滿 limit；同來源維持 feed 原順序（新的在前）。
+
+    直接切前 limit 則時，排在 sources.yml 最前面的高產源會佔滿整區
+    （2026-12-23 實測：全球 12 則全是 hypebeast、日本 12 則全是 hypebeast-jp，錶源與 fashionsnap / senken 0 則）。
+    """
+    turn: collections.Counter = collections.Counter()
+    ranked = []
+    for row in rows:
+        ranked.append((turn[row["source_id"]], row))
+        turn[row["source_id"]] += 1
+    ranked.sort(key=lambda pair: pair[0])  # 穩定排序：同一輪內照來源原順序
+    return [row for _, row in ranked[:limit]]
 
 
 def _flash_coverage(coverage: list[dict] | None) -> dict[str, list[str]] | None:
@@ -164,10 +181,15 @@ def extract(signals: list[dict], date_str: str, days: int = 2, *,
             rows.append(s)
         if not rows:
             continue
-        rows = rows[:MAX_PER_REGION]
+        found = collections.Counter(s["source_id"] for s in rows)
+        rows = _take_turns(rows, MAX_PER_REGION)
         lines.append("")
         lines.append(f"## {REGION_NAME[region]}（{len(rows)} 則）")
         lines.append("")
+        found.subtract(s["source_id"] for s in rows)
+        if left := {source: n for source, n in found.items() if n}:
+            detail = "、".join(f"{source} {n}" for source, n in left.items())
+            lines += [f"> 每區最多 {MAX_PER_REGION} 則、各來源輪流取；另有 {sum(left.values())} 則沒列：{detail}。", ""]
         for s in rows:
             total += 1
             lines.append(f"- **[{s['title'].strip()}]({s.get('url', '')})**")
